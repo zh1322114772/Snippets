@@ -47,24 +47,34 @@ class SimpleVNet(nn.Module):
             nn.Linear(time_dim, time_dim)
         )
 
-        #down (3, 64, 64) -> (128, 32, 32)
+        #down (3, 128, 128) -> (128, 64, 64)
         self.enc1 = Block(3, 64, time_dim)
         self.down1 = nn.Conv2d(64, 128, 4, stride=2, padding=1)
 
-        #down (128, 32, 32) -> (256, 16, 16)
+        #down (128, 64, 64) -> (256, 32, 32)
         self.enc2 = Block(128, 128, time_dim)
         self.down2 = nn.Conv2d(128, 256, 4, stride=2, padding=1)
 
-        #mid
-        self.mid = Block(256, 256, time_dim)
+        #down (256, 32, 32) -> (512, 16, 16)
+        self.enc3 = Block(256, 256, time_dim)
+        self.down3 = nn.Conv2d(256, 512, 4, stride=2, padding=1)
 
-        #up (256, 16, 16) -> (128, 32, 32)
+        #mid
+        self.mid = Block(512, 512, time_dim)
+
+        #up (512, 16, 16) -> (256, 32, 32)
+        self.up3 = nn.ConvTranspose2d(512, 256, 4, stride=2, padding=1)
+        
+        #residual block with skip connection from enc2
+        self.dec3 = Block(256 + 256, 256, time_dim)
+
+        #up (256, 32, 32) -> (128, 64, 64)
         self.up2 = nn.ConvTranspose2d(256, 128, 4, stride=2, padding=1)
 
         #residual block with skip connection from enc2
         self.dec2 = Block(128 + 128, 128, time_dim)
 
-        #up (128, 32, 32) -> (64, 64, 64)
+        #up (128, 64, 64) -> (64, 128, 128)
         self.up1 = nn.ConvTranspose2d(128, 64, 4, stride=2, padding=1)
 
         #residual block with skip connection from enc1
@@ -78,23 +88,32 @@ class SimpleVNet(nn.Module):
 
         t_emb = self.time_mlp(t)
 
-        #down (3, 64, 64) -> (128, 32, 32)
+        #down (3, 128, 128) -> (128, 64, 64)
         s1 = self.enc1(x, t_emb)
         x = self.down1(s1)
 
-        #down (128, 32, 32) -> (256, 16, 16)
+        #down (128, 64, 64) -> (256, 32, 32)
         s2 = self.enc2(x, t_emb)
         x = self.down2(s2)
+
+        #down (256, 32, 32) -> (512, 16, 16)
+        s3 = self.enc3(x, t_emb)
+        x = self.down3(s3)
 
         #mid
         x = self.mid(x, t_emb)
 
         #decoder
+        x = self.up3(x)
+        x = torch.cat([x, s3], dim=1)  # skip connection
+        x = self.dec3(x, t_emb)
+
+        #up (256, 32, 32) -> (128, 64, 64)
         x = self.up2(x)
         x = torch.cat([x, s2], dim=1)  # skip connection
         x = self.dec2(x, t_emb)
 
-        #up (128, 32, 32) -> (64, 64, 64)
+        #up (128, 64, 64) -> (64, 128, 128)
         x = self.up1(x)
         x = torch.cat([x, s1], dim=1)  # skip connection
         x = self.dec1(x, t_emb)
@@ -106,7 +125,7 @@ class SimpleVNet(nn.Module):
 
 class NoisyDataset(Dataset):
     
-    def __init__(self, root, image_size=64):
+    def __init__(self, root, image_size=128):
         dataset = datasets.ImageFolder(
             root=root,
             transform=transforms.Compose([
@@ -143,14 +162,14 @@ class NoisyDataset(Dataset):
         noise_x = torch.randn_like(clean_x)
         t = torch.rand(1)
 
-        interpolated_x = (1 - t) * clean_x + t * noise_x
+        interpolated_x = t * clean_x + (1 - t) * noise_x
 
         return {'interpolated': interpolated_x, 't': t},  clean_x
 
 def plot1(x):
     for i in range(x.shape[0]):
     
-        img = x[i].clamp(0, 1).permute(1, 2, 0).cpu().numpy() * 0.5 + 0.5
+        img = ((x[i].permute(1, 2, 0).cpu().numpy() + 1)/2).clip(0, 1)
     
         plt.figure()
         plt.imshow(img)
@@ -161,8 +180,8 @@ def plot(x, y, max_images=8):
 
     for i in range(min(y.shape[0], max_images)):
 
-        clean_img = y[i].clamp(0, 1).permute(1, 2, 0).numpy() * 0.5 + 0.5
-        noisy_img = x['interpolated'][i].clamp(0, 1).permute(1, 2, 0).numpy() * 0.5 + 0.5
+        clean_img = ((y[i].permute(1, 2, 0).numpy() + 1)/2).clip(0, 1)
+        noisy_img = ((x['interpolated'][i].permute(1, 2, 0).numpy() + 1)/2).clip(0, 1)
 
         plt.figure()
 
@@ -184,10 +203,11 @@ def xspace_xloss():
             batch_size=32,
             shuffle=True,
             num_workers=8,
-            pin_memory=True
+            pin_memory=True,
+            prefetch_factor = 1
         )
 
-    model = SimpleVNet(time_dim=128).cuda()
+    model = SimpleVNet(time_dim=256).cuda()
 
     try:
         model.load_state_dict(torch.load("xspace_model.pt"))
@@ -202,8 +222,8 @@ def xspace_xloss():
     )
 
 
-    for e in range(50):
-        print(f"Epoch {e + 1}/50")
+    for e in range(1000):
+        print(f"Epoch {e + 1}/200")
 
 
         #train
@@ -230,17 +250,18 @@ def xspace_xloss():
 
 
         if e % 10 == 0:
-            #model.eval()
-            #xspace test
-            #x, y = next(iter(loader))
-            #x_pred = model(x['interpolated'].cuda(), x['t'].cuda())
-            #plot(x, x_pred.detach().cpu())
-
-            torch.save(model.state_dict(), f"xspace_model.pt")
+        #    model.eval()
+        #    #xspace test
+        #    x, y = next(iter(loader))
+        #    x_pred = model(x['interpolated'].cuda(), x['t'].cuda())
+        #    plot(x, x_pred.detach().cpu())
+        
+             torch.save(model.state_dict(), f"xspace_model.pt")
+             print("Model saved")
         
 
-def test_model(steps = 10):
-    model = SimpleVNet(time_dim=128).cuda()
+def test_model(steps = 60):
+    model = SimpleVNet(time_dim=256).cuda()
     model.load_state_dict(torch.load("xspace_model.pt"))
     model.eval()
 
@@ -263,9 +284,10 @@ def test_model(steps = 10):
 def main():
     xspace_xloss()
 
-    #with torch.no_grad():
-    #    img = test_model()
-    #    plot1(img)
+    #for i in range(10):
+    #    with torch.no_grad():
+    #        img = test_model()
+    #        plot1(img)
 
 
 if __name__ == "__main__":

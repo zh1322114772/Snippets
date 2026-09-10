@@ -250,24 +250,24 @@ def xspace_xloss():
 
 
         if e % 10 == 0:
-        #    model.eval()
-        #    #xspace test
-        #    x, y = next(iter(loader))
-        #    x_pred = model(x['interpolated'].cuda(), x['t'].cuda())
-        #    plot(x, x_pred.detach().cpu())
+            #model.eval()
+            #xspace test
+            #x, y = next(iter(loader))
+            #x_pred = model(x['interpolated'].cuda(), x['t'].cuda())
+            #plot(x, x_pred.detach().cpu())
         
-             torch.save(model.state_dict(), f"xspace_model.pt")
-             print("Model saved")
+            torch.save(model.state_dict(), f"xspace_model.pt")
+            print("Model saved")
         
 
-def test_model(steps = 60):
+def test_model(steps = 10):
     model = SimpleVNet(time_dim=256).cuda()
     model.load_state_dict(torch.load("xspace_model.pt"))
     model.eval()
 
 
     dt = 1.0/steps
-    z = torch.randn(1, 3, 64, 64, device='cuda')
+    z = torch.randn(1, 3, 128, 128, device='cuda')
 
     for i in range(steps):
         current_t = i/steps
@@ -277,6 +277,7 @@ def test_model(steps = 60):
         v_pred = (x_pred - z) / (1 - current_t)
 
         z = z + (dt * v_pred)
+        plot1(x_pred)
 
     return z
 
